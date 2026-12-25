@@ -1,0 +1,57 @@
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  pipeline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build and start Kafka, Spark, PostgreSQL and Streamlit
+        run: docker compose up --build -d
+
+      - name: Unit tests
+        run: docker compose run --rm --no-deps tableau-de-bord python -m pytest -q
+
+      - name: Wait for transactions and alerts to reach PostgreSQL
+        run: |
+          for essai in $(seq 1 40); do
+            transactions=$(docker compose exec -T postgres psql -U fraude -d fraude -tAc "SELECT count(*) FROM transactions")
+            alertes=$(docker compose exec -T postgres psql -U fraude -d fraude -tAc "SELECT count(*) FROM alertes")
+            echo "transactions=$transactions alertes=$alertes"
+            if [ "${transactions:-0}" -ge 500 ] && [ "${alertes:-0}" -ge 3 ]; then exit 0; fi
+            sleep 10
+          done
+          exit 1
+
+      - name: Dashboard responds
+        run: curl --fail --silent --retry 5 --retry-all-errors http://localhost:8501/_stcore/health
+
+      - name: Restart Spark and check that it keeps processing
+        run: |
+          avant=$(docker compose exec -T postgres psql -U fraude -d fraude -tAc "SELECT count(*) FROM transactions")
+          docker compose restart detection
+          for essai in $(seq 1 24); do
+            sleep 5
+            apres=$(docker compose exec -T postgres psql -U fraude -d fraude -tAc "SELECT count(*) FROM transactions")
+            echo "avant=$avant apres=$apres"
+            if [ "$apres" -gt "$((avant + 200))" ]; then exit 0; fi
+          done
+          exit 1
+
+      - name: Rule quality
+        run: docker compose exec -T postgres psql -U fraude -d fraude -c "SELECT * FROM performance_regles"
+
+      - name: Logs
+        if: always()
+        run: |
+          docker compose ps -a
+          docker compose logs --tail 80 kafka creation-sujet generateur detection
