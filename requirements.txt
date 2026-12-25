@@ -1,0 +1,7 @@
+pyspark==4.0.1
+psycopg2-binary==2.9.10
+confluent-kafka==2.11.1
+streamlit==1.50.0
+SQLAlchemy==2.0.43
+pandas==2.3.3
+pytest==8.4.2

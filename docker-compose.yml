@@ -1,0 +1,83 @@
+name: fraude-streaming
+
+x-application: &application
+  build: .
+  image: fraude-streaming-application
+  environment:
+    KAFKA_SERVEUR: kafka:9092
+    KAFKA_SUJET: transactions
+    BASE_URL: postgresql://fraude:fraude@postgres:5432/fraude
+    DOSSIER_REPRISE: /reprise
+
+services:
+  kafka:
+    image: apache/kafka:3.9.0
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+    volumes: ["donnees-kafka:/var/lib/kafka/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server kafka:9092 > /dev/null 2>&1"]
+      interval: 10s
+      timeout: 10s
+      retries: 12
+
+  creation-sujet:
+    image: apache/kafka:3.9.0
+    command: >
+      /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092
+      --create --if-not-exists --topic transactions --partitions 3 --replication-factor 1
+    depends_on:
+      kafka: {condition: service_healthy}
+
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: fraude
+      POSTGRES_PASSWORD: fraude
+      POSTGRES_DB: fraude
+    ports: ["5433:5432"]
+    volumes:
+      - donnees-postgres:/var/lib/postgresql/data
+      - ./sql:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h localhost -U fraude -d fraude"]
+      interval: 5s
+      retries: 12
+
+  generateur:
+    <<: *application
+    command: python generateur/generateur.py --destination kafka
+    restart: on-failure
+    depends_on:
+      creation-sujet: {condition: service_completed_successfully}
+
+  detection:
+    <<: *application
+    command: python detection/detection.py
+    restart: on-failure
+    volumes: ["reprise:/reprise"]
+    depends_on:
+      creation-sujet: {condition: service_completed_successfully}
+      postgres: {condition: service_healthy}
+
+  tableau-de-bord:
+    <<: *application
+    command: streamlit run tableau_de_bord/tableau.py --server.address 0.0.0.0 --server.headless true --browser.gatherUsageStats false
+    ports: ["8501:8501"]
+    depends_on:
+      postgres: {condition: service_healthy}
+
+volumes:
+  donnees-kafka:
+  donnees-postgres:
+  reprise:
